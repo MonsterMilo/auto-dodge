@@ -3,7 +3,7 @@ plugin = {
     displayName = "Auto Dodge",
     command = "dodge",
     prefix = "§bAD",
-    version = "1.0.4",
+    version = "1.0.5",
     minStarfishVersion = "0.1.0-beta.16",
     description = "Dodges pregame lobbies when parties, open queues or nicks show up.",
     dependencies = {
@@ -116,8 +116,8 @@ starfish.schema.section({
     key = "settings",
     label = "Dodge Settings",
     settings = {
-        { key = "settings.method", type = "cycle", default = "lobby", label = "Dodge With", description = "/l goes to the lobby. /play joins a new game.", values = cycle({
-            { "/l", "lobby" }, { "/play", "play" },
+        { key = "settings.method", type = "cycle", default = "lobby", label = "Dodge With", description = "/l goes to the lobby. /limbo goes to Limbo. /play joins a new game.", values = cycle({
+            { "/l", "lobby" }, { "/limbo", "limbo" }, { "/play", "play" },
         }) },
         { key = "settings.sound", type = "soundToggle", default = true, label = "Sound", description = "Plays a sound on dodge." },
         { key = "settings.count", type = "toggle", default = true, label = "Dodge Count", description = "Says how many dodges a game took." },
@@ -309,7 +309,9 @@ end
 
 local function command()
     local mode = playMode()
-    if cfg("settings.method") == "play" and mode then return "/play " .. mode end
+    local method = cfg("settings.method")
+    if method == "play" and mode then return "/play " .. mode end
+    if method == "limbo" then return "/limbo" end
     return "/l"
 end
 
@@ -356,7 +358,7 @@ sendDodge = function(tries, note)
         sendDodge(tries + 1)
     end
     local wait = tries == 1 and CHECK_MS or RETRY_MS
-    if command() ~= "/l" then wait = wait + PLAY_EXTRA_MS end
+    if command():sub(1, 6) == "/play " then wait = wait + PLAY_EXTRA_MS end
     send.timer = starfish.timers.delay(wait, function()
         send.timer = nil
         if send.next then send.next() end
@@ -966,7 +968,7 @@ local function status()
         return cfg(on) and ("§f" .. (tonumber(cfg(key)) or fallback) .. "+") or "§coff"
     end
     local lines = {
-        "§bAuto Dodge §8· §7with §f" .. (cfg("settings.method") == "play" and "/play" or "/l"),
+        "§bAuto Dodge §8· §7with §f" .. (({ play = "/play", limbo = "/limbo" })[cfg("settings.method")] or "/l"),
         "§7Parties: " .. level("partyDodge.on", "partyDodge.size", 3)
             .. " §8· §7Gap: §f" .. gap() .. "ms",
         "§7Open queue: " .. level("openDodge.on", "openDodge.players", 2) .. " §8· §7Nicks: " .. level("nickDodge.on", "nickDodge.nicks", 1),
