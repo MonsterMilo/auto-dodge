@@ -3,7 +3,7 @@ plugin = {
     displayName = "Auto Dodge",
     command = "dodge",
     prefix = "§bAD",
-    version = "1.0.5",
+    version = "1.0.6",
     minStarfishVersion = "0.1.0-beta.16",
     description = "Dodges pregame lobbies when parties, open queues or nicks show up.",
     dependencies = {
@@ -53,7 +53,7 @@ local WITH_YOU_MS = 45          -- join lines this close to yours came in with y
 local NICK_BEFORE_MS = 600      -- a nick's tab entry lands this close to its join line
 local NICK_AFTER_MS = 300
 local NOTICE_DELAY_MS = 500     -- party chat goes after the dodge command
-local PC_SPACING_MS = 500       -- ...and at least this long after any command
+local PC_SPACING_MS = COMMAND_SPACING_MS -- ...and this long after any command
 local ROW_RESET_MS = 15 * 60 * 1000
 local LOG_MAX = 20
 local QUIT_GAP_MS = 400        -- a party's quit lines are further apart than its joins
@@ -118,7 +118,7 @@ starfish.schema.section({
     key = "settings",
     label = "Dodge Settings",
     settings = {
-        { key = "settings.method", type = "cycle", default = "lobby", label = "Dodge With", description = "/l goes to the lobby. /limbo goes to Limbo. /play joins a new game.", values = cycle({
+        { key = "settings.method", type = "cycle", default = "lobby", label = "Dodge With", description = "How to leave.", values = cycle({
             { "/l", "lobby" }, { "/limbo", "limbo" }, { "/play", "play" },
         }) },
         { key = "settings.sound", type = "soundToggle", default = true, label = "Sound", description = "Plays a sound on dodge." },
@@ -284,7 +284,7 @@ local function say(text)
     starfish.chat.info(starfish.text.of(text))
 end
 
--- Party chat, NOTICE_DELAY_MS after any dodge command and never during a slow down.
+-- Party chat: PC_SPACING_MS after any command and never during a slow down.
 local function partyChat(text, kind)
     if not cfg("partyChat.on") or not cfg("partyChat." .. kind) or not party.inParty or party.size < 2 then return end
     local function go()
@@ -331,6 +331,8 @@ local function failed(text)
     setResult("failed")
     lobby.result = nil
     lobby.lateLeave = true   -- a command already sent may still move you
+    local l = lobby
+    starfish.timers.delay(SENDING_WAIT_MS, function() l.lateLeave = nil end)
     say(text)
 end
 
@@ -354,10 +356,8 @@ sendDodge = function(tries, note)
     send.lastCommandAt = now()
     starfish.chat.sendToServer(command())
     send.tries = tries
-    if send.note then
-        partyChat(send.note, "reason")
-        send.note = nil
-    end
+    -- The reason goes to party chat once the dodge has moved you.
+    if send.note then lobby.note = send.note end
     send.next = function()
         send.next = nil
         if lobby.id ~= id or lobby.started then return end
@@ -463,7 +463,7 @@ local function partyCheck(size, crowd, likely)
     local team = teamSize()
     if team < 2 or not cfg("partyDodge.on") then return end
     if size < (tonumber(cfg("partyDodge.size")) or 3) then return end
-    local what = crowd and ("§b" .. size .. " §7at once §8(likely " .. likely .. ")") or ("§7Party of §b" .. size)
+    local what = crowd and ("§b" .. size .. " §7at once §8· §7" .. likely) or ("§7Party of §b" .. size)
     local note = crowd and (size .. " joined at once") or ("party of " .. size .. " joined")
     dodge("party", what, note)
 end
@@ -557,7 +557,7 @@ local function addOthers(names)
     -- Join alerts
     local nickNote = (nicks > 0 and cfg("alerts.nicks")) and (" §8· §c" .. (nicks == 1 and "1 nick" or (nicks .. " nicks"))) or ""
     if #names >= 2 and team > 1 and cfg("alerts.joins") then
-        local what = crowd and ("§b" .. #names .. " §7joined §8(likely " .. likely .. ")") or ("§7Party of §b" .. #names .. " §7joined")
+        local what = crowd and ("§b" .. #names .. " §7joined §8· §7" .. likely) or ("§7Party of §b" .. #names .. " §7joined")
         say("§8» " .. what .. countText() .. nickNote)
     elseif nicks > 0 and cfg("alerts.nicks") then
         local what = nicks == 1 and "§cA nick §7joined" or ("§c" .. nicks .. " nicks §7joined")
@@ -584,9 +584,9 @@ local function splitCheck()
     -- name, so anyone already here could be them.
     local maybe = lobby.before >= missing
     local text = maybe and "Party might be split" or "Party split"
-    if cfg("alerts.split") then say("§e" .. text .. " §8(" .. here .. ")") end
+    if cfg("alerts.split") then say("§e" .. text .. " §8· §7" .. here) end
     if not party.leader then return end   -- one party message, from the leader
-    partyChat(text .. " (" .. here .. " here)", "split")
+    partyChat(text .. ": " .. here .. " here", "split")
 end
 
 -- Your join line's burst: you, your party, and anyone else.
@@ -601,7 +601,7 @@ local function splitMine(names)
         local l = n:lower()
         inBurst[l] = true
         if l ~= me then
-            if partyNames[l] or isMine(n) then table.insert(named, n) else table.insert(rest, n) end
+            if partyNames[l] or (lobby.formatKnown and isMine(n)) then table.insert(named, n) else table.insert(rest, n) end
         end
     end
     -- Party members already here (no join line, real name in tab).
@@ -815,7 +815,7 @@ local function onGameStart()
     if secs >= 60 then took = math.floor(secs / 60) .. "m" .. (secs % 60 > 0 and (" " .. (secs % 60) .. "s") or "") end
     local dodges = n .. " dodge" .. (n == 1 and "" or "s")
     if cfg("settings.count") then say("§aFound a game §8· §7" .. dodges .. ", " .. took) end
-    partyChat("Found a game after " .. dodges .. " (" .. took .. ")", "count")
+    partyChat("Found a game: " .. dodges .. ", " .. took, "count")
 end
 
 starfish.events.on("chat:receive", function(event)
@@ -824,7 +824,8 @@ starfish.events.on("chat:receive", function(event)
     if text:lower():find("^woah there, slow down") then return onSlowDown() end
     -- Your party changed: the last answer is out of date until the next one.
     if not text:find(":", 1, true) and (text:find(" the party[%.!]") or text:find("'s party!$")
-        or text:find("^The party was disbanded") or text:find("^You left the party")) then
+        or text:find("^The party was disbanded") or text:find("^You left the party")
+        or text:find("^The party was transferred to") or text:find(" has promoted ")) then
         party.stale = true
     end
     -- (Until the Mod API says where you are, join lines are trusted: they only
@@ -907,17 +908,30 @@ starfish.events.on("hypixel:party_info", function(result)
                     if id == myId then party.leader = m.role == "LEADER" end
                 end
             end
-            if myId then party.uuids[myId] = nil end
+            if myId then
+                party.uuids[myId] = nil
+            else
+                -- Your own entry can't be matched yet: ask again shortly.
+                party.known = false
+                starfish.timers.delay(1000, function()
+                    if not party.known and location.inGame then askParty() end
+                end)
+            end
             party.size = math.max(1, party.size)
         end
     else
-        party.known = false
+        -- An earlier answer from this server still holds.
+        local stillGood = party.known and not party.stale and party.answeredAt >= location.changedAt
+        if not stillGood then party.known = false end
         party.failures = party.failures + 1
-        if party.failures == 1 then
-            say("§7Party info unavailable" .. (result and result.errorMessage and (" §8(" .. tostring(result.errorMessage) .. ")") or "") .. " §8· §7retrying")
+        -- Only busy/rate limit errors (2, 3) or no answer are worth retrying.
+        local code = result and result.error
+        local retry = not stillGood and (code == nil or code == 2 or code == 3)
+        if party.failures == 1 and not stillGood then
+            say("§7No party info" .. (retry and " §8· §7retrying" or ""))
         end
         -- Try again a little later (a few times).
-        if party.failures <= 3 then
+        if retry and party.failures <= 3 then
             starfish.timers.delay(2000 * party.failures, function()
                 if not party.known and location.inGame then askParty() end
             end)
@@ -961,6 +975,7 @@ local function newServer()
         lobby.result = "sent"
     end
     if lobby.result == "sent" then
+        if lobby.note then partyChat(lobby.note, "reason") end
         setResult("left")
         dodgeSound()
         if now() - row.lastAt > ROW_RESET_MS then row.count = 0 end
@@ -1023,7 +1038,7 @@ local function status()
         "§7Parties: " .. level("partyDodge.on", "partyDodge.size", 3)
             .. " §8· §7Gap: §f" .. gap() .. "ms",
         "§7Open queue: " .. level("openDodge.on", "openDodge.players", 2) .. " §8· §7Nicks: " .. level("nickDodge.on", "nickDodge.nicks", 1),
-        "§7Party: §f" .. (party.known and (party.inParty and (party.size .. (party.leader and " (leader)" or " (member)")) or "none") or "unknown")
+        "§7Party: §f" .. (party.known and (party.inParty and (party.size .. (party.leader and " §8· §7leader" or " §8· §7member")) or "none") or "unknown")
             .. " §8· §7In a row: §f" .. row.count,
     }
     return starfish.ui.lines(lines)
@@ -1034,12 +1049,12 @@ starfish.commands.register("status", { description = "Show what's on", default =
 end)
 
 starfish.commands.register("gap", {
-    description = "Show or set the group gap (10-1000 ms)",
+    description = "Group gap in ms",
     arguments = { { name = "ms", type = "int", optional = true } },
 }, function(ctx)
     local ms = ctx.args.ms
     if not ms then return "§7Group gap: §f" .. gap() .. "ms" end
-    if ms < MIN_GAP or ms > MAX_GAP then return "§cUse " .. MIN_GAP .. " to " .. MAX_GAP .. ", like /dodge gap 150" end
+    if ms < MIN_GAP or ms > MAX_GAP then return "§cGap: " .. MIN_GAP .. "-" .. MAX_GAP .. "ms" end
     local listed = false
     for _, v in ipairs(GAP_VALUES) do if v.value == ms then listed = true end end
     if listed then
@@ -1052,7 +1067,7 @@ starfish.commands.register("gap", {
 end)
 
 starfish.commands.register("log", { description = "Recent dodges" }, function()
-    if #history == 0 then return "§7No dodges yet this session." end
+    if #history == 0 then return "§7No dodges yet this session" end
     local lines = {}
     local t = starfish.time.now()
     for _, h in ipairs(history) do
