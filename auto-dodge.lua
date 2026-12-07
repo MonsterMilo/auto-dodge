@@ -20,6 +20,8 @@ plugin = {
 --   party, but still counts by its full size.
 -- * Your own party comes from Hypixel's Mod API (who's in it, who leads).
 --   Party members show their real names in tab, so they're never counted.
+--   Strangers' join lines are scrambled (§k) and your party's aren't, so an
+--   unscrambled join line is yours even before its tab entry or party answer.
 -- * Nicks: a nick's join line name doesn't match its tab name. Every pregame
 --   player gets a random ID, so players already there can't be checked.
 -- * A split party is only reported, never dodged: a nicked member who got
@@ -180,6 +182,8 @@ local function newLobby()
         mineDone = false, mineWaiting = false, laterBursts = {},
         nicks = {},        -- uuid -> true (nicked players spotted)
         partyNicks = {},   -- uuid -> true (your party's nicked members)
+        plainJoins = {},   -- lower -> true (unscrambled join lines: your party)
+        formatKnown = false, -- join line formatting was readable (§k check works)
         usedTab = {},      -- uuid -> true (tab entries already paired with a join line)
         partyWait = nil,
         startAt = 0,
@@ -260,6 +264,11 @@ local function partyTabNames()
         if id and id ~= myId and party.uuids[id] then names[lower(p.name)] = id end
     end
     return names
+end
+
+-- Your party's join lines aren't scrambled; strangers' are (§k).
+local function isMine(name)
+    return lobby.plainJoins[name:lower()] == true
 end
 
 local function joinedAt(name)
@@ -499,7 +508,23 @@ local function addOthers(names)
     if lobby.started or #names == 0 then return end
     -- Your party's late members (named ones, or one lone unnamed name) join your group.
     local wait = lobby.partyWait
-    if wait and wait.missing > 0 and now() <= wait.untilAt then
+    if lobby.formatKnown then
+        -- Unscrambled join lines are your party, whenever they come.
+        local take, rest = {}, {}
+        for _, n in ipairs(names) do table.insert(isMine(n) and take or rest, n) end
+        if #take > 0 then
+            markNicks(take, true)
+            if wait then
+                wait.missing = math.max(0, wait.missing - #take)
+                if wait.missing < 1 then
+                    if wait.timer then wait.timer:off() end
+                    lobby.partyWait = nil
+                end
+            end
+            nickCheck()   -- (nicks were held back while your party might still arrive)
+        end
+        names = rest
+    elseif wait and wait.missing > 0 and now() <= wait.untilAt then
         local partyNames = partyTabNames()
         local take, rest = {}, {}
         for _, n in ipairs(names) do
@@ -516,6 +541,7 @@ local function addOthers(names)
             if wait.missing < 1 then
                 if wait.timer then wait.timer:off() end
                 lobby.partyWait = nil
+                nickCheck()   -- (nicks were held back while your party might still arrive)
             end
         end
         names = rest
@@ -575,7 +601,7 @@ local function splitMine(names)
         local l = n:lower()
         inBurst[l] = true
         if l ~= me then
-            if partyNames[l] then table.insert(named, n) else table.insert(rest, n) end
+            if partyNames[l] or isMine(n) then table.insert(named, n) else table.insert(rest, n) end
         end
     end
     -- Party members already here (no join line, real name in tab).
@@ -585,7 +611,10 @@ local function splitMine(names)
     end
     local team = teamSize()
     local more
-    if party.known then
+    if lobby.formatKnown then
+        -- Scrambled lines are strangers: your party is the unscrambled ones.
+        more = 0
+    elseif party.known then
         more = math.max(0, party.size - 1 - #named - here)
     else
         -- No party answer: whoever came in right with you is taken as yours.
@@ -615,6 +644,7 @@ local function splitMine(names)
 
     -- Your party isn't all here: the rest has until PARTY_WAIT_MS after your line.
     local missing = more - math.min(more, #rest)
+    if lobby.formatKnown and party.known then missing = math.max(0, party.size - 1 - #named - here) end
     if party.known and missing > 0 then
         local untilAt = lobby.myAt + PARTY_WAIT_MS
         local id = lobby.id
@@ -686,7 +716,28 @@ end
 
 -- Chat
 
-local function onJoinLine(name, n, max)
+-- Whether a join line's name is scrambled (§k): true, false, or nil when
+-- the line's formatting can't be read.
+local function joinScrambled(event)
+    local raw = event.message
+    if type(raw) ~= "string" then
+        local ok, legacy = pcall(starfish.text.legacy, raw)
+        raw = ok and legacy or ""
+    end
+    local at = raw:find(" has joined", 1, true)
+    if at and raw:find("§", 1, true) then
+        return raw:sub(1, at):find("§k", 1, true) ~= nil
+    end
+    local json = type(event.json) == "string" and event.json or ""
+    if json:find('"obfuscated":true', 1, true) or json:find("\\u00a7k") or json:find("§k", 1, true) then return true end
+    return nil
+end
+
+local function onJoinLine(name, n, max, scrambled)
+    if scrambled ~= nil and name:lower() ~= myName() then
+        lobby.formatKnown = lobby.formatKnown or scrambled
+        if not scrambled then lobby.plainJoins[name:lower()] = true end
+    end
     lobby.count = n
     lobby.max = max
     local at = now()
@@ -804,7 +855,7 @@ starfish.events.on("chat:receive", function(event)
     if secs then lobby.startAt = now() + tonumber(secs) * 1000; return end
     if text:find("Start cancelled", 1, true) and not text:find(":", 1, true) then lobby.startAt = 0; return end
     local name, n, max = text:match("^(%S+) has joined %((%d+)/(%d+)%)!$")
-    if name then return onJoinLine(name, tonumber(n), tonumber(max)) end
+    if name then return onJoinLine(name, tonumber(n), tonumber(max), joinScrambled(event)) end
     if text:match("^%S+ has quit!$") then return onQuitLine() end
 end)
 
