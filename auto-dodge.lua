@@ -3,7 +3,7 @@ plugin = {
     displayName = "Auto Dodge",
     command = "dodge",
     prefix = "§bAD",
-    version = "1.0.6",
+    version = "1.0.7",
     minStarfishVersion = "0.1.0-beta.16",
     description = "Dodges pregame lobbies when parties, open queues or nicks show up.",
     dependencies = {
@@ -134,6 +134,7 @@ starfish.schema.section({
         { key = "alerts.joins", type = "toggle", default = true, label = "Join Alerts", description = "Shows parties that join." },
         { key = "alerts.leaves", type = "toggle", default = true, label = "Leaves", description = "Shows parties that leave." },
         { key = "alerts.nicks", type = "toggle", default = true, label = "Nicks", description = "Shows nicks that join." },
+        { key = "alerts.nickLeaves", type = "toggle", default = true, label = "Nick Leaves", description = "Shows nicks that leave." },
         { key = "alerts.split", type = "toggle", default = true, label = "Split", description = "Shows when your party may be split." },
     },
 })
@@ -181,6 +182,7 @@ local function newLobby()
         mySeen = false, myAt = 0, before = 0,
         mineDone = false, mineWaiting = false, laterBursts = {},
         nicks = {},        -- uuid -> true (nicked players spotted)
+        nicksGone = {},    -- uuid -> true (spotted nicks that left)
         partyNicks = {},   -- uuid -> true (your party's nicked members)
         plainJoins = {},   -- lower -> true (unscrambled join lines: your party)
         formatKnown = false, -- join line formatting was readable (§k check works)
@@ -757,12 +759,35 @@ local function onJoinLine(name, n, max, scrambled)
     lobby.burstTimer = starfish.timers.delay(gap(), flushJoins)
 end
 
+-- Nicks that left: a spotted nick's tab entry is gone. Every pregame tab
+-- removal comes with a quit line (185 of 185 in real recordings), so this
+-- runs only after quit lines, never more than there were.
+local function nicksLeft(quits)
+    local _, present = tabNow()
+    local gone, n = 0, 0
+    for id in pairs(lobby.nicks) do
+        if gone >= quits then break end
+        if not present[id] and not lobby.nicksGone[id] then
+            lobby.nicksGone[id] = true
+            gone = gone + 1
+            if not lobby.partyNicks[id] then n = n + 1 end
+        end
+    end
+    return n
+end
+
 local function flushQuits()
     lobby.quitTimer = nil
     local n = lobby.quits
     lobby.quits = 0
-    if n < 2 or lobby.acted or lobby.started or teamSize() < 2 or not cfg("alerts.leaves") then return end
-    say("§8« §7Party of §3" .. n .. " §7left" .. countText())
+    local nicks = nicksLeft(n)
+    if lobby.acted or lobby.started then return end
+    local nickNote = (nicks > 0 and cfg("alerts.nickLeaves")) and (" §8· §c" .. (nicks == 1 and "1 nick" or (nicks .. " nicks"))) or ""
+    if n >= 2 and teamSize() > 1 and cfg("alerts.leaves") then
+        say("§8« §7Party of §3" .. n .. " §7left" .. countText() .. nickNote)
+    elseif nicks > 0 and cfg("alerts.nickLeaves") then
+        say("§8« " .. (nicks == 1 and "§cA nick §7left" or ("§c" .. nicks .. " nicks §7left")) .. countText())
+    end
 end
 
 local function onQuitLine()
