@@ -8,6 +8,6 @@ Dodges pregame lobbies when parties, open queues or nicks show up.
 
 ## Commands
 
-- `/gap [ms]`: Show or set the group gap (10-1000 ms)
-- `/log`: Recent dodges
-- `/status`: Show what's on
+- `/dodge gap [ms]`: Group gap in ms
+- `/dodge log`: Recent dodges
+- `/dodge status`: Show what's on
