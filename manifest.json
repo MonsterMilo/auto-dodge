@@ -1,7 +1,7 @@
 {
   "name": "auto-dodge",
   "display_name": "Auto Dodge",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Dodges pregame lobbies when parties, open queues or nicks show up.",
   "prefix": "§bAD",
   "homepage": null,
@@ -14,15 +14,15 @@
   ],
   "commands": [
     {
-      "usage": "/gap [ms]",
-      "description": "Show or set the group gap (10-1000 ms)"
+      "usage": "/dodge gap [ms]",
+      "description": "Group gap in ms"
     },
     {
-      "usage": "/log",
+      "usage": "/dodge log",
       "description": "Recent dodges"
     },
     {
-      "usage": "/status",
+      "usage": "/dodge status",
       "description": "Show what's on"
     }
   ],
