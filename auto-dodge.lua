@@ -3,7 +3,7 @@ plugin = {
     displayName = "Auto Dodge",
     command = "dodge",
     prefix = "§bAD",
-    version = "1.0.7",
+    version = "1.0.8",
     minStarfishVersion = "0.1.0-beta.16",
     description = "Dodges pregame lobbies when parties, open queues or nicks show up.",
     dependencies = {
@@ -33,7 +33,7 @@ plugin = {
 local CUTOFF_MS = 2000          -- nothing is sent this close to the start
 local CHECK_MS = 2000           -- no server change this long after a dodge: try again
 local RETRY_MS = 3000
-local PLAY_EXTRA_MS = 2000      -- /play takes longer to move you than /l
+local PLAY_EXTRA_MS = 2000      -- /play and /requeue take longer to move you than /l
 local SENDING_WAIT_MS = 5000    -- "Sending you to ...": give it this long
 local TRIES = 3
 -- Hypixel's command rate limit:
@@ -47,6 +47,7 @@ local COMMAND_SPACING_MS = 2500 -- a dodge waits this long after your last comma
 local SLOW_DOWN_TRIES = 3
 local COOLDOWN_MS = 1500
 local COOLDOWN_EXTRA_MS = 500
+local SPAM_WAIT_MS = 3000       -- "Please don't spam the command!" (/play, /requeue)
 local PARTY_WAIT_MS = 2000      -- your party has this long after your join line to arrive
 local READY_WAIT_MS = 1500      -- how long your join waits for the Mod API's party and location
 local WITH_YOU_MS = 45          -- join lines this close to yours came in with you
@@ -119,7 +120,7 @@ starfish.schema.section({
     label = "Dodge Settings",
     settings = {
         { key = "settings.method", type = "cycle", default = "lobby", label = "Dodge With", description = "How to leave.", values = cycle({
-            { "/l", "lobby" }, { "/limbo", "limbo" }, { "/play", "play" },
+            { "/l", "lobby" }, { "/requeue", "requeue" }, { "/limbo", "limbo" }, { "/play", "play" },
         }) },
         { key = "settings.sound", type = "soundToggle", default = true, label = "Sound", description = "Plays a sound on dodge." },
         { key = "settings.count", type = "toggle", default = true, label = "Dodge Count", description = "Says how many dodges a game took." },
@@ -158,7 +159,7 @@ starfish.config.defaults({ customGap = 0 })
 local location = { server = nil, mode = nil, inGame = false, known = false, changedAt = 0 }
 local party = { known = false, stale = false, pending = false, askedAt = 0, answeredAt = -1, failures = 0, inParty = false, size = 1, leader = true, uuids = {} }
 local row = { count = 0, firstAt = 0, lastAt = 0 }
-local send = { slowUntil = 0, lastCommandAt = -1e9, timer = nil, next = nil, tries = 0, slowTries = 0, note = nil }
+local send = { slowUntil = 0, lastCommandAt = -1e9, timer = nil, next = nil, tries = 0, slowTries = 0, note = nil, sentCmd = nil, noRequeue = false }
 local history = {}
 local lobby
 local lobbySerial = 0
@@ -286,13 +287,13 @@ local function say(text)
     starfish.chat.info(starfish.text.of(text))
 end
 
--- Party chat: PC_SPACING_MS after any command and never during a slow down.
+-- Party chat: PC_SPACING_MS after any command, and after a slow down ends.
 local function partyChat(text, kind)
     if not cfg("partyChat.on") or not cfg("partyChat." .. kind) or not party.inParty or party.size < 2 then return end
     local function go()
-        if now() < send.slowUntil then return end
-        -- Not too close to another command (the dodge itself goes first).
-        local wait = send.lastCommandAt + PC_SPACING_MS - now()
+        -- Not during a slow down, nor too close to another command (the
+        -- dodge itself goes first).
+        local wait = math.max(send.slowUntil - now(), send.lastCommandAt + PC_SPACING_MS - now())
         if wait > 0 then starfish.timers.delay(wait, go) return end
         send.lastCommandAt = now()
         starfish.chat.sendToServer("/pc " .. text)
@@ -316,14 +317,24 @@ local function cancelSend()
     send.timer = nil
     send.next = nil
     send.note = nil
+    send.sentCmd = nil
 end
 
+-- /requeue: Hypixel's own "new game of this mode". If Hypixel doesn't know
+-- it there, /play takes over for the session. Blocked from new games (left
+-- too many early): /l for the rest of this lobby.
 local function command()
     local mode = playMode()
     local method = cfg("settings.method")
-    if method == "play" and mode then return "/play " .. mode end
+    if lobby.onlyLobby then return "/l" end
+    if method == "requeue" and not send.noRequeue then return "/requeue" end
+    if (method == "play" or method == "requeue") and mode then return "/play " .. mode end
     if method == "limbo" then return "/limbo" end
     return "/l"
+end
+
+local function slowCommand(cmd)
+    return cmd == "/requeue" or cmd:sub(1, 6) == "/play "
 end
 
 local sendDodge
@@ -356,7 +367,9 @@ sendDodge = function(tries, note)
         return
     end
     send.lastCommandAt = now()
-    starfish.chat.sendToServer(command())
+    local cmd = command()
+    send.sentCmd = cmd
+    starfish.chat.sendToServer(cmd)
     send.tries = tries
     -- The reason goes to party chat once the dodge has moved you.
     if send.note then lobby.note = send.note end
@@ -369,7 +382,7 @@ sendDodge = function(tries, note)
         sendDodge(tries + 1)
     end
     local wait = tries == 1 and CHECK_MS or RETRY_MS
-    if command():sub(1, 6) == "/play " then wait = wait + PLAY_EXTRA_MS end
+    if slowCommand(cmd) then wait = wait + PLAY_EXTRA_MS end
     send.timer = starfish.timers.delay(wait, function()
         send.timer = nil
         if send.next then send.next() end
@@ -799,6 +812,7 @@ local function onQuitLine()
 end
 
 local function cooldownWait(text)
+    if text:lower():find("^please don't spam the command") then return SPAM_WAIT_MS + COOLDOWN_EXTRA_MS end
     local secs = text:match("in (%d+%.?%d*) seconds?")
     local ms = secs and tonumber(secs) * 1000 or (text:lower():find("about a second") and 1000 or COOLDOWN_MS)
     return ms + COOLDOWN_EXTRA_MS
@@ -808,6 +822,7 @@ local function isCooldown(text)
     local l = text:lower()
     return l:find("^command failed: this command is on cooldown") or l:find("^you are sending commands too fast")
         or l:find("^please slow down") or l == "slow down" or l == "slow down!"
+        or l:find("^please don't spam the command")
 end
 
 local function onSlowDown()
@@ -863,6 +878,25 @@ starfish.events.on("chat:receive", function(event)
             send.timer = nil
             if send.next == next then next() end
         end)
+        return
+    end
+    -- Hypixel doesn't know /requeue here: /play from now on, try again now.
+    if send.next and send.sentCmd == "/requeue" and text:find("^Unknown command")
+        and text:lower():find("'requeue'", 1, true) then
+        send.noRequeue = true
+        say("§7/requeue doesn't work here §8· §7using " .. command())
+        local tries = send.tries
+        cancelSend()
+        sendDodge(tries)
+        return
+    end
+    -- Blocked from joining new games: /play and /requeue can't move you, /l can.
+    if send.next and text:find("^You are blocked from joining a new game") and send.sentCmd ~= "/l" then
+        lobby.onlyLobby = true
+        say("§7Blocked from new games §8· §7using /l")
+        local tries = send.tries
+        cancelSend()
+        sendDodge(tries)
         return
     end
     if send.next and text:find("^Sending you to ") then
@@ -1046,6 +1080,7 @@ starfish.events.on("session:join", function()
     location.server = nil
     location.inGame = false
     party.known = false
+    send.noRequeue = false   -- (try /requeue again after a reconnect)
 end)
 
 starfish.config.onChange("partyDodge.gap", function()
@@ -1059,7 +1094,7 @@ local function status()
         return cfg(on) and ("§f" .. (tonumber(cfg(key)) or fallback) .. "+") or "§coff"
     end
     local lines = {
-        "§bAuto Dodge §8· §7with §f" .. (({ play = "/play", limbo = "/limbo" })[cfg("settings.method")] or "/l"),
+        "§bAuto Dodge §8· §7with §f" .. (({ requeue = "/requeue", play = "/play", limbo = "/limbo" })[cfg("settings.method")] or "/l"),
         "§7Parties: " .. level("partyDodge.on", "partyDodge.size", 3)
             .. " §8· §7Gap: §f" .. gap() .. "ms",
         "§7Open queue: " .. level("openDodge.on", "openDodge.players", 2) .. " §8· §7Nicks: " .. level("nickDodge.on", "nickDodge.nicks", 1),
